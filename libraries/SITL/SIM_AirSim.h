@@ -13,7 +13,7 @@
    along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 /*
-	Simulator connector for Airsim: https://github.com/Microsoft/AirSim
+    Simulator connector for Airsim: https://github.com/Microsoft/AirSim
 */
 
 #pragma once
@@ -25,20 +25,24 @@
 #include <AP_HAL/utility/Socket_native.h>
 #include "SIM_Aircraft.h"
 
+#include <cstddef>
+#include <cstdint>
+
 namespace SITL {
 
 /*
-	Airsim Simulator
+    Airsim Simulator
 */
 
 class AirSim : public Aircraft {
 public:
-	AirSim(const char *frame_str);
+    AirSim(const char *frame_str);
+    ~AirSim();
 
-	/* update model by one time step */
-	void update(const struct sitl_input &input) override;
+    /* update model by one time step */
+    void update(const struct sitl_input &input) override;
 
-	/* static object creator */
+    /* static object creator */
     static Aircraft *create(const char *frame_str) {
         return NEW_NOTHROW AirSim(frame_str);
     }
@@ -52,51 +56,83 @@ private:
         Rover = 2
     } output_type;
 
-    // Control packet for Rover
+    enum class TransportType {
+        Udp = 0,
+        SharedMemory = 1
+    } transport_type = TransportType::Udp;
+
     struct rover_packet {
-        float throttle;     // -1 to 1
-        float steering;     // -1 to 1
+        float throttle;
+        float steering;
     };
 
-    // rotor control packet sent by Ardupilot
     static const int kArduCopterRotorControlCount = 11;
+    static constexpr uint32_t kSharedMemoryMagic = 0x4150534D;
+    static constexpr uint32_t kSharedMemoryVersion = 1;
+    static constexpr uint32_t kDefaultSensorBufferSize = 1024 * 1024;
 
     struct servo_packet {
-		uint16_t pwm[kArduCopterRotorControlCount];
-	};
+        uint16_t pwm[kArduCopterRotorControlCount];
+    };
 
-	// default connection_info_.ip_address
-	const char *airsim_ip = "127.0.0.1";
+    struct shared_memory_layout {
+        uint32_t sensor_sequence;
+        uint32_t rotor_sequence;
+        uint32_t sensor_size;
+        uint32_t reserved0;
+        uint64_t sensor_timestamp_us;
+        uint64_t rotor_timestamp_us;
+        uint32_t magic;
+        uint32_t version;
+        uint32_t sensor_capacity;
+        uint32_t reserved;
+        servo_packet rotor_message;
+    };
 
-	// connection_info_.ip_port
-	uint16_t airsim_sensor_port = 9003;
-
-	// connection_info_.sitl_ip_port
-	uint16_t airsim_control_port = 9002;
+    const char *airsim_ip = "127.0.0.1";
+    uint16_t airsim_sensor_port = 9003;
+    uint16_t airsim_control_port = 9002;
 
     SocketAPM_native sock;
 
-    double average_frame_time;
-    uint64_t frame_counter;
-    uint64_t last_frame_count;
-    uint64_t last_timestamp;
+    double average_frame_time = 0.0;
+    uint64_t frame_counter = 0;
+    uint64_t last_frame_count = 0;
+    uint64_t last_timestamp = 0;
+
+    int shm_fd = -1;
+    void *shm_ptr = nullptr;
+    size_t shm_size = 0;
+    shared_memory_layout *shm_header = nullptr;
+    char *shm_sensor_buffer = nullptr;
+    const char *shm_name = nullptr;
+    bool shm_name_owned = false;
+    uint32_t shm_last_sensor_sequence = 0;
+    uint32_t shm_sensor_buffer_capacity = 0;
+
+    void configure_transport(const char *frame_str);
+    bool init_shm();
+    void close_shm();
+    void close_owned_resources();
+    void update_state_from_parsed_sensors();
 
     void output_copter(const sitl_input& input);
     void output_rover(const sitl_input& input);
-    // Wrapper function over the above 2 output methods
+    void output_servos_shm(const sitl_input& input);
     void output_servos(const sitl_input& input);
 
     void recv_fdm(const sitl_input& input);
+    void recv_fdm_udp(const sitl_input& input);
+    void recv_fdm_shm(const sitl_input& input);
     void report_FPS(void);
 
-	bool parse_sensors(const char *json);
+    bool parse_sensors(const char *json);
 
-	// buffer for parsing pose data in JSON format
-    uint8_t sensor_buffer[65000];
-    uint32_t sensor_buffer_len;
+    uint8_t sensor_buffer[kDefaultSensorBufferSize + 1] {};
+    uint32_t sensor_buffer_len = 0;
 
-	enum data_type {
-		DATA_UINT64,
+    enum data_type {
+        DATA_UINT64,
         DATA_FLOAT,
         DATA_DOUBLE,
         DATA_VECTOR3F,
@@ -128,9 +164,8 @@ private:
         struct {
             struct float_array rng_distances;
         } rng;
-    } state;
+    } state {};
 
-    // table to aid parsing of JSON sensor data
     struct keytable {
         const char *section;
         const char *key;
